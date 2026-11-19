@@ -180,7 +180,7 @@ int main(int argc, char *argv[]) {
         return -1;
     }
     // run the application using run_wine_cmd
-    char *const program_argv[] = { argv[1], NULL };
+    char *const program_argv[] = { "wine" , argv[1], NULL };
     int app_status = run_wine_cmd(canonical_dir, NULL, program_argv);
 
     // if the wine program fails, print the error and quit (for now, later, we will actually handle these.)
