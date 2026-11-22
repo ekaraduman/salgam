@@ -64,17 +64,53 @@ int is_valid_wine_prefix(const char *prefix_dir) {
     return 1;
 }
 
+// evalute the line. currently just prints the read line.
+int evaluate_line(const char *line) {
+    fprintf(stdout, "Şalgam captured error line: %s\n", line);
+    return 0;
+}
+
 // Spawns a Wine command inside a specific prefix and blocks until it exits.
 // Returns the child's exit code on success, or -1 on fork/exec/signal error.
-int run_wine_cmd(const char* abs_prefix, const char* dll_overrides, char* const argv[]) {
+// ----
+// abs_prefix: canonical absolute directory path of the prefix as a string, a wine environment variable.
+// dll_overrides: dll overrides as a string, a wine environment variable.
+// argv[]: list of all command arguments, where wine[0] should be "wine" to run wine.
+// monitor: whether the cmd output will be monitored or not. 0 if monitored, everything else if not.
+int run_wine_cmd(const char* abs_prefix, const char* dll_overrides, char* const argv[], int monitor) {
+
+    // file descriptor and pipe initialization
+    int pipefd[2];
+    if (monitor == 0) { // do not pipe if not monitoring
+        if (pipe(pipefd) == -1) {
+            perror("pipe");
+            return -1;
+        }
+    }
+   
     pid_t pid = fork();
     if (pid < 0) {
         perror("fork");
+        if (monitor == 0) {
+            close(pipefd[0]);
+            close(pipefd[1]);
+        }
         return -1;
     }
 
     // child process:
     if (pid == 0) {
+        
+        if (monitor == 0) close(pipefd[0]); // close the read side of the pipe
+        
+        // point stderr of the child process to the write side of our pipe.
+        if (dup2(pipefd[1], STDERR_FILENO) == -1) {
+            _exit(127);
+        }
+
+        // stderr now points to it so we don't need it
+        close(pipefd[1]);
+
         // the argument 1 allows it to set the variable even if it already exists.
         if (setenv("WINEPREFIX", abs_prefix, 1) != 0) { 
             perror("setenv WINEPREFIX");
@@ -96,6 +132,45 @@ int run_wine_cmd(const char* abs_prefix, const char* dll_overrides, char* const 
     }
 
     // parent process:
+    // TODO: catching runtime errors from winedbg.
+    if (monitor == 0) close(pipefd[1]); // close the write end of the pipe
+    
+    char read_buf[4096];
+    char line_buf[4096];
+    size_t line_len = 0;
+    ssize_t n;
+
+    // drain the kernel pipe buffer until write reference count reaches 0
+    while ((n = read(pipefd[0], read_buf, sizeof(read_buf))) != 0) {
+        if (n == -1) {
+            if (errno == EINTR) {
+                continue; // interrupted by signal, retry read
+            }
+            perror("read");
+            break;
+        }
+
+        // reassemble bytes into complete lines
+        for (ssize_t i = 0; i < n; i++) {
+            if (read_buf[i] == '\n') {
+                line_buf[line_len] = '\0';
+                evaluate_line(line_buf);
+                line_len = 0;
+            } else if (line_len < sizeof(line_buf) - 1) {
+                line_buf[line_len++] = read_buf[i];
+            }
+        }
+    }
+
+    // flush any trailing output that lacked a final newline before EOF
+    if (line_len > 0) {
+        line_buf[line_len] = '\0';
+        evaluate_line(line_buf);
+    }
+
+    close(pipefd[0]);
+
+    
     int status = 0;
     while (waitpid(pid, &status, 0) < 0) {
         // ignore and continue if interrupted by signal/system call, else raise an error
@@ -117,14 +192,14 @@ int wine_prefix_init(const char *canonical_dir) {
 
     // initialize prefix silently (skip Mono and Gecko GUI prompts)
     char *const init_argv[] = { "wineboot", "--init", NULL };
-    if (run_wine_cmd(canonical_dir, "mscoree,mshtml=", init_argv) != 0) {
+    if (run_wine_cmd(canonical_dir, "mscoree,mshtml=", init_argv, -1) != 0) {
         fprintf(stderr, "failed to initialize prefix at %s\n", canonical_dir);
         return -1;
     }
 
     // block until wineserver finishes writing registry hives to disk
     char *const wait_argv[] = { "wineserver", "-w", NULL };
-    if (run_wine_cmd(canonical_dir, NULL, wait_argv) != 0) {
+    if (run_wine_cmd(canonical_dir, NULL, wait_argv, -1) != 0) {
         fprintf(stderr, "wineserver -w failed for %s\n", canonical_dir);
         return -1;
     }
@@ -181,7 +256,7 @@ int main(int argc, char *argv[]) {
     }
     // run the application using run_wine_cmd
     char *const program_argv[] = { "wine" , argv[1], NULL };
-    int app_status = run_wine_cmd(canonical_dir, NULL, program_argv);
+    int app_status = run_wine_cmd(canonical_dir, NULL, program_argv, 0);
 
     // if the wine program fails, print the error and quit (for now, later, we will actually handle these.)
     // TODO: currently, wineserver does not terminate if Şalgam is killed via a signal.
