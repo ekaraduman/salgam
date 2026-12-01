@@ -8,9 +8,6 @@
 #include "evaluator.h"
 
 #define MAX_TID_SLOTS 32
-#define CATEGORY_MAX  32
-#define TARGET_MAX    256
-#define STATUS_MAX    16
 
 typedef enum {
     ROLE_IMMEDIATE = 0,
@@ -55,6 +52,16 @@ static bool parse_role(const char* str, ParserRole* out_role) {
     return false;
 }
 
+static const char* role_to_string(ParserRole role) {
+    switch (role) {
+        case ROLE_IMMEDIATE:   return "IMMEDIATE";
+        case ROLE_GATE:        return "GATE";
+        case ROLE_LEAF:        return "LEAF";
+        case ROLE_PROPAGATION: return "PROPAGATION";
+    }
+    return "UNKNOWN";
+}
+
 void free_parser_rules(void) {
     if (g_parser_rules == NULL) return;
     for (guint i = 0; i < g_parser_rules->len; i++) {
@@ -67,8 +74,6 @@ void free_parser_rules(void) {
     g_parser_rules = NULL;
 }
 
-// Loads and compiles Stage 1 regex rules once at startup from <app_dir>/parsers.conf
-// Format: ROLE | CATEGORY | STATUS | REGEX
 bool load_parser_rules(const char* app_dir) {
     free_parser_rules();
     g_parser_rules = g_array_new(FALSE, TRUE, sizeof(ParserRule));
@@ -115,7 +120,6 @@ bool load_parser_rules(const char* app_dir) {
         g_strfreev(cols);
     }
 
-    // Ensure IMMEDIATE -> GATE -> LEAF -> PROPAGATION evaluation order
     if (g_parser_rules->len > 1) {
         g_array_sort(g_parser_rules, compare_rule_priority);
     }
@@ -136,7 +140,6 @@ const ConfirmedError* get_confirmed_error(void) {
     return g_confirmed.detected ? &g_confirmed : NULL;
 }
 
-// Parses "XXXX:YYYY:" prefix into combined (pid << 16) | tid
 static bool parse_pid_tid_prefix(const char* line, uint32_t* out_proc_tid) {
     for (int i = 0; i < 9; i++) {
         if (i == 4) {
@@ -155,7 +158,6 @@ static bool parse_pid_tid_prefix(const char* line, uint32_t* out_proc_tid) {
     return true;
 }
 
-// Strips L"...", directory paths, and lowercases filenames (e.g. L"C:\\foo\\D3DX9_43.DLL" -> "d3dx9_43.dll")
 static void normalize_target(const char* raw, char* out, size_t out_size) {
     if (out_size == 0) return;
     out[0] = '\0';
@@ -215,9 +217,9 @@ static ThreadSlot* acquire_slot(uint32_t proc_tid) {
     return &g_slots[idx];
 }
 
-void evaluate_line(const char* line) {
+const char* evaluate_line(const char* line) {
     if (g_confirmed.detected || line == NULL || line[0] == '\0' || g_parser_rules == NULL) {
-        return;
+        return NULL;
     }
 
     uint32_t proc_tid = 0;
@@ -227,7 +229,6 @@ void evaluate_line(const char* line) {
     for (guint i = 0; i < g_parser_rules->len; i++) {
         const ParserRule* rule = &g_array_index(g_parser_rules, ParserRule, i);
 
-        // Thread-buffered roles require a valid pid:tid prefix
         if (rule->role != ROLE_IMMEDIATE && !has_tid) {
             continue;
         }
@@ -312,6 +313,8 @@ void evaluate_line(const char* line) {
                 break;
             }
         }
-        return;
+        return role_to_string(rule->role);
     }
+
+    return NULL;
 }

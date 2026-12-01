@@ -37,12 +37,9 @@ typedef struct {
 
 static GArray* g_solution_rules = NULL;
 
-// Forward declaration so reclaim_wineserver can call run_wine_cmd
 int run_wine_cmd(const char* abs_prefix, const char* dll_overrides,
-                 const char* winedebug, char* const argv[], int monitor);
+                 const char* winedebug, char* const argv[], int monitor, bool verbose);
 
-// Terminates any active wineserver for abs_prefix and waits until its socket closes.
-// Guarantees that salgam spawns a fresh wineserver inheriting our stderr pipe.
 void reclaim_wineserver(const char* abs_prefix) {
     if (abs_prefix == NULL) return;
 
@@ -52,7 +49,6 @@ void reclaim_wineserver(const char* abs_prefix) {
             _exit(127);
         }
 
-        // Silence "wineserver: no server running" when the prefix is already idle
         int devnull = open("/dev/null", O_WRONLY);
         if (devnull >= 0) {
             dup2(devnull, STDOUT_FILENO);
@@ -69,12 +65,10 @@ void reclaim_wineserver(const char* abs_prefix) {
         }
     }
 
-    // Wait for wineserver to finish flushing registry hives and tearing down its socket
     char* const wait_argv[] = { "wineserver", "-w", NULL };
-    run_wine_cmd(abs_prefix, NULL, NULL, wait_argv, 0);
+    run_wine_cmd(abs_prefix, NULL, NULL, wait_argv, 0, false);
 }
 
-// initializes the config.conf file within default app directory.
 int init_config(const char* app_dir) {
     if (app_dir == NULL) {
         errno = EINVAL;
@@ -83,7 +77,6 @@ int init_config(const char* app_dir) {
 
     char* config_path = g_build_filename(app_dir, "config.conf", NULL);
 
-    // preserve existing user edits on subsequent runs
     if (g_file_test(config_path, G_FILE_TEST_EXISTS)) {
         g_free(config_path);
         return 0;
@@ -123,7 +116,6 @@ void free_solution_rules(void) {
     g_solution_rules = NULL;
 }
 
-// Loads and compiles Stage 2 glob rules once at startup from <app_dir>/solutions.conf.
 bool load_solution_rules(const char* app_dir) {
     free_solution_rules();
     g_solution_rules = g_array_new(FALSE, TRUE, sizeof(SolutionRule));
@@ -151,7 +143,6 @@ bool load_solution_rules(const char* app_dir) {
             SolutionRule rule = {0};
             g_strlcpy(rule.category, s_cat, sizeof(rule.category));
 
-            // Lowercase glob to match normalize_target() output
             char* lower_glob = g_ascii_strdown(s_glob, -1);
             rule.target_glob = g_pattern_spec_new(lower_glob);
             g_free(lower_glob);
@@ -178,7 +169,6 @@ bool load_solution_rules(const char* app_dir) {
     return g_solution_rules->len > 0;
 }
 
-// Stage 2: matches a confirmed (category, target, status) tuple against loaded rules.
 Solution resolve_solution(const ConfirmedError* err) {
     Solution sol = {0};
     if (err == NULL || g_solution_rules == NULL) {
@@ -215,13 +205,11 @@ Solution resolve_solution(const ConfirmedError* err) {
     return sol;
 }
 
-// Applies an automated fix to the prefix or session DLL overrides.
 bool apply_solution(const char* canonical_dir, const Solution* sol,
                     char* dll_overrides, size_t overrides_size) {
     if (strcmp(sol->action, "winetricks") == 0) {
         printf("salgam: installing '%s' via winetricks...\n", sol->payload);
 
-        // Split payload by spaces to support single or multi-verb payloads (e.g. "vcrun2022 d3dx9")
         char** verbs = g_strsplit(sol->payload, " ", -1);
         guint n_verbs = g_strv_length(verbs);
         char** wt_argv = g_new0(char*, n_verbs + 3);
@@ -231,7 +219,7 @@ bool apply_solution(const char* canonical_dir, const Solution* sol,
             wt_argv[i + 2] = verbs[i];
         }
 
-        int rc = run_wine_cmd(canonical_dir, "winemenubuilder.exe=d", NULL, wt_argv, 0);
+        int rc = run_wine_cmd(canonical_dir, "winemenubuilder.exe=d", NULL, wt_argv, 0, false);
         g_free(wt_argv);
         g_strfreev(verbs);
 
@@ -250,8 +238,6 @@ bool apply_solution(const char* canonical_dir, const Solution* sol,
     return false;
 }
 
-// reads WINEDEBUG from <app_dir>/config.conf into out_flag.
-// falls back to DEFAULT_WINEDEBUG if the file or key is missing.
 int load_winedebug_config(const char* app_dir, char* out_flag, size_t max_len) {
     if (app_dir == NULL || out_flag == NULL || max_len == 0) {
         errno = EINVAL;
@@ -335,7 +321,6 @@ int load_winedebug_config(const char* app_dir, char* out_flag, size_t max_len) {
     return 0;
 }
 
-// directory initialization function, copies the prefix directory path to prefix_dir_adr.
 int init_directory(char* prefix_dir_adr, char* app_dir_adr) {
     const char* data_home = g_get_user_data_dir();
 
@@ -374,7 +359,6 @@ int init_directory(char* prefix_dir_adr, char* app_dir_adr) {
     return 0;
 }
 
-// saves the canonical version of a given path to the output address argument.
 int store_canonical_dir(const char* prefix_dir, char* canonical_out) {
     char canonical[PATH_MAX];
     if (realpath(prefix_dir, canonical) == NULL) {
@@ -389,7 +373,6 @@ int store_canonical_dir(const char* prefix_dir, char* canonical_out) {
     return 0;
 }
 
-// check if the prefix contains files that prove the prefix was initialized.
 int is_valid_wine_prefix(const char *prefix_dir) {
     char path[PATH_MAX];
     struct stat st;
@@ -407,7 +390,19 @@ int is_valid_wine_prefix(const char *prefix_dir) {
     return 1;
 }
 
-int run_wine_cmd(const char* abs_prefix, const char* dll_overrides, const char* winedebug, char* const argv[], int monitor) {
+static void process_stderr_line(const char* line, bool verbose) {
+    const char* matched_role = evaluate_line(line);
+    if (!verbose) return;
+
+    if (matched_role != NULL) {
+        fprintf(stderr, "[CAUGHT:%s] %s\n", matched_role, line);
+    } else {
+        fprintf(stderr, "%s\n", line);
+    }
+}
+
+int run_wine_cmd(const char* abs_prefix, const char* dll_overrides,
+                 const char* winedebug, char* const argv[], int monitor, bool verbose) {
     int pipefd[2];
     if (monitor == 1) {
         if (pipe(pipefd) == -1) {
@@ -485,7 +480,7 @@ int run_wine_cmd(const char* abs_prefix, const char* dll_overrides, const char* 
                         line_len--;
                     }
                     line_buf[line_len] = '\0';
-                    evaluate_line(line_buf);
+                    process_stderr_line(line_buf, verbose);
                     line_len = 0;
                 } else if (line_len < sizeof(line_buf) - 1) {
                     line_buf[line_len++] = read_buf[i];
@@ -495,7 +490,7 @@ int run_wine_cmd(const char* abs_prefix, const char* dll_overrides, const char* 
 
         if (line_len > 0) {
             line_buf[line_len] = '\0';
-            evaluate_line(line_buf);
+            process_stderr_line(line_buf, verbose);
         }
 
         close(pipefd[0]);
@@ -515,16 +510,15 @@ int run_wine_cmd(const char* abs_prefix, const char* dll_overrides, const char* 
     return -1;
 }
 
-// initializes the Wine prefix silently, and waits for wineserver to flush.
 int wine_prefix_init(const char *canonical_dir) {
     char *const init_argv[] = { "wineboot", "--init", NULL };
-    if (run_wine_cmd(canonical_dir, "mscoree,mshtml,winemenubuilder.exe=", NULL, init_argv, 0) != 0) {
+    if (run_wine_cmd(canonical_dir, "mscoree,mshtml,winemenubuilder.exe=", NULL, init_argv, 0, false) != 0) {
         fprintf(stderr, "failed to initialize prefix at %s\n", canonical_dir);
         return -1;
     }
 
     char *const wait_argv[] = { "wineserver", "-w", NULL };
-    if (run_wine_cmd(canonical_dir, NULL, NULL, wait_argv, 0) != 0) {
+    if (run_wine_cmd(canonical_dir, NULL, NULL, wait_argv, 0, false) != 0) {
         fprintf(stderr, "wineserver -w failed for %s\n", canonical_dir);
         return -1;
     }
@@ -538,20 +532,19 @@ static bool is_same_error(const ConfirmedError* a, const ConfirmedError* b) {
            strcmp(a->status, b->status) == 0;
 }
 
-int launch_with_repair(const char* canonical_dir, const char* winedebug, char* const wine_argv[]) {
+int launch_with_repair(const char* canonical_dir, const char* winedebug,
+                       char* const wine_argv[], bool verbose) {
     ConfirmedError history[MAX_REPAIR_ATTEMPTS] = {0};
     char dll_overrides[1024] = "winemenubuilder.exe=d";
     int attempt = 0;
     int exit_code = 0;
 
     while (attempt < MAX_REPAIR_ATTEMPTS) {
-        // Reclaim any pre-existing wineserver so salgam owns the daemon and its stderr pipe
         reclaim_wineserver(canonical_dir);
         reset_error_tracker();
 
-        exit_code = run_wine_cmd(canonical_dir, dll_overrides, winedebug, wine_argv, 1);
+        exit_code = run_wine_cmd(canonical_dir, dll_overrides, winedebug, wine_argv, 1, verbose);
 
-        // Reclaim lingering background Wine processes before inspecting or retrying
         reclaim_wineserver(canonical_dir);
 
         const ConfirmedError* err = get_confirmed_error();
@@ -559,7 +552,6 @@ int launch_with_repair(const char* canonical_dir, const char* winedebug, char* c
             break;
         }
 
-        // Prevent infinite retry loops or oscillation cycles (A -> B -> A)
         for (int i = 0; i < attempt; i++) {
             if (is_same_error(&history[i], err)) {
                 fprintf(stderr, "salgam: error persists after fix (%s: %s [%s]), aborting.\n",
@@ -569,7 +561,6 @@ int launch_with_repair(const char* canonical_dir, const char* winedebug, char* c
         }
         history[attempt++] = *err;
 
-        // Stage 2: look up remediation action for the confirmed root cause
         Solution sol = resolve_solution(err);
         if (!sol.is_automated) {
             fprintf(stderr, "salgam: [%s] %s (%s) -> %s\n",
@@ -590,14 +581,29 @@ int launch_with_repair(const char* canonical_dir, const char* winedebug, char* c
     return exit_code;
 }
 
-// Main code for Şalgam.
 int main(int argc, char *argv[]) {
-    // the prefix directory to be used.
+    bool verbose = false;
+    int arg_idx = 1;
+
+    // Parse salgam flags only before the executable path so target app flags pass through untouched
+    while (arg_idx < argc && argv[arg_idx][0] == '-') {
+        if (strcmp(argv[arg_idx], "--") == 0) {
+            arg_idx++;
+            break;
+        } else if (strcmp(argv[arg_idx], "-v") == 0 || strcmp(argv[arg_idx], "--verbose") == 0) {
+            verbose = true;
+            arg_idx++;
+        } else {
+            fprintf(stderr, "salgam: unknown option '%s'\nUsage: salgam [-v|--verbose] <program.exe> [args...]\n",
+                    argv[arg_idx]);
+            return -1;
+        }
+    }
+
     char prefix_dir[PATH_MAX];
     char app_dir[PATH_MAX];
     int status = -1;
 
-    // initialize a folder for program data, and receive the directory path.
     status = init_directory(prefix_dir, app_dir);
     if (status != 0) {
         fprintf(stderr, "init_directory: very descriptive error text\n");
@@ -605,7 +611,6 @@ int main(int argc, char *argv[]) {
     }
     printf("initialized program data folder.\n");
 
-    // the canonical path of the prefix directory, needed for wine commands
     char canonical_dir[PATH_MAX];
     status = store_canonical_dir(prefix_dir, canonical_dir);
     if (status != 0) {
@@ -613,10 +618,8 @@ int main(int argc, char *argv[]) {
         return -1;
     }
 
-    // Reclaim any stray wineserver running on this prefix before touching it
     reclaim_wineserver(canonical_dir);
 
-    // if ran for the first time or the prefix is not valid, initialize the prefix.
     if (!is_valid_wine_prefix(prefix_dir)) {
         status = wine_prefix_init(canonical_dir);
         if (status != 0) {
@@ -628,13 +631,11 @@ int main(int argc, char *argv[]) {
         printf("prefix already initialized.\n");
     }
 
-    // Şalgam called without an argument.
-    if (argc == 1) {
+    if (arg_idx >= argc) {
         fprintf(stderr, "file argument is missing.\n");
         return -1;
     }
 
-    // WINEDEBUG flag for filtering stderr lines
     char flag_out[4096];
     if (load_winedebug_config(app_dir, flag_out, sizeof(flag_out)) != 0) {
         fprintf(stderr, "WINEDEBUG flag from the config file could not be loaded, falling back to default.\n");
@@ -642,7 +643,6 @@ int main(int argc, char *argv[]) {
         printf("WINEDEBUG config loaded.\n");
     }
 
-    // Load Stage 1 (parsers.conf) and Stage 2 (solutions.conf) once at startup
     if (!load_parser_rules(app_dir)) {
         fprintf(stderr, "parsers.conf could not be loaded from %s\n", app_dir);
     } else {
@@ -655,14 +655,14 @@ int main(int argc, char *argv[]) {
         printf("solutions.conf loaded.\n");
     }
 
-    // Build argv: ["wine", argv[1], argv[2], ..., NULL]
-    char **program_argv = g_new0(char*, argc + 1);
+    int target_argc = argc - arg_idx;
+    char **program_argv = g_new0(char*, target_argc + 2);
     program_argv[0] = "wine";
-    for (int i = 1; i < argc; i++) {
-        program_argv[i] = argv[i];
+    for (int i = 0; i < target_argc; i++) {
+        program_argv[i + 1] = argv[arg_idx + i];
     }
 
-    int app_status = launch_with_repair(canonical_dir, flag_out, program_argv);
+    int app_status = launch_with_repair(canonical_dir, flag_out, program_argv, verbose);
 
     if (app_status != 0) {
         fprintf(stderr, "wine returned with exit code: %d\n", app_status);

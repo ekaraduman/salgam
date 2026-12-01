@@ -1,5 +1,5 @@
-#ifndef SALGAM_EVAL_H
-#define SALGAM_EVAL_H
+#ifndef EVALUATOR_H
+#define EVALUATOR_H
 
 #include <stdbool.h>
 
@@ -15,21 +15,21 @@ typedef struct {
 } ConfirmedError;
 
 // Loads and compiles Stage 1 regex rules from <app_dir>/parsers.conf.
-// Call once at program startup before spawning Wine.
 bool load_parser_rules(const char* app_dir);
 
 // Frees all compiled GRegex rules at program shutdown.
 void free_parser_rules(void);
 
 // Clears the per-thread staging table and confirmed error state.
-// Call before each monitored Wine launch.
 void reset_error_tracker(void);
 
-// Feeds one stripped stderr line from Wine into the state machine.
-void evaluate_line(const char* line);
+// Feeds one stripped stderr line into the state machine.
+// Returns the matched role name ("IMMEDIATE", "GATE", "LEAF", "PROPAGATION")
+// if a rule caught this line, or NULL otherwise.
+const char* evaluate_line(const char* line);
 
 // Returns a read-only pointer to the confirmed root-cause error,
 // or NULL if no fatal error was confirmed during the run.
 const ConfirmedError* get_confirmed_error(void);
 
-#endif
+#endif // EVALUATOR_H
