@@ -135,7 +135,7 @@ cat <<EOF > "$DESKTOP_FILE"
 Name=Şalgam
 Comment=Run Windows executables and installers with Şalgam
 Exec=/usr/local/bin/salgam %f
-Terminal=true
+Terminal=false
 Type=Application
 Categories=Utility;
 MimeType=application/x-ms-dos-executable;application/vnd.microsoft.portable-executable;application/x-msdownload;application/x-msi;
