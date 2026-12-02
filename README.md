@@ -1,7 +1,9 @@
 # Şalgam
-Wine Intermediate Layer for Pardus
+## Wine Intermediate Layer for Pardus
 
-  Şalgam is a PROOF-OF-CONCEPT Wine wrapper that aims to catch errors coming from Wine, parse and solve them, then relaunch the application without the user having to troubleshoot anything themselves. 
+![Logo](/assets/images/logo.png, "Şalgam Logo")
+
+  Şalgam is a PROOF-OF-CONCEPT Wine wrapper that aims to catch errors coming from Wine, parse and solve them, then relaunch the application without the user having to troubleshoot anything themselves.
   Currently Şalgam runs only under a single Wine prefix, with a limited implementation targeting mostly environment and dependency errors, and is not recommended for use.
 
 To compile:
