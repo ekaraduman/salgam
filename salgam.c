@@ -532,6 +532,121 @@ static bool is_same_error(const ConfirmedError* a, const ConfirmedError* b) {
            strcmp(a->status, b->status) == 0;
 }
 
+// Shows a blocking GUI pop-up window with an OK button (for hints and errors).
+static void show_popup_dialog(const char* title, const char* message, bool is_warning) {
+    // Skip GUI popups in headless / SSH sessions
+    if (g_getenv("DISPLAY") == NULL && g_getenv("WAYLAND_DISPLAY") == NULL) {
+        return;
+    }
+
+    char* zenity = g_find_program_in_path("zenity");
+    if (zenity != NULL) {
+        char* argv[] = {
+            zenity,
+            is_warning ? "--warning" : "--info",
+            "--title", (char*)title,
+            "--text", (char*)message,
+            "--width=380",
+            NULL
+        };
+        g_spawn_sync(NULL, argv, NULL,
+                     G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL,
+                     NULL, NULL, NULL, NULL, NULL, NULL);
+        g_free(zenity);
+        return;
+    }
+
+    char* kdialog = g_find_program_in_path("kdialog");
+    if (kdialog != NULL) {
+        char* argv[] = {
+            kdialog,
+            "--title", (char*)title,
+            is_warning ? "--sorry" : "--msgbox",
+            (char*)message,
+            NULL
+        };
+        g_spawn_sync(NULL, argv, NULL,
+                     G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL,
+                     NULL, NULL, NULL, NULL, NULL, NULL);
+        g_free(kdialog);
+        return;
+    }
+
+    char* xmessage = g_find_program_in_path("xmessage");
+    if (xmessage != NULL) {
+        char* argv[] = {
+            xmessage,
+            "-center",
+            "-buttons", "OK:0",
+            (char*)message,
+            NULL
+        };
+        g_spawn_sync(NULL, argv, NULL,
+                     G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL,
+                     NULL, NULL, NULL, NULL, NULL, NULL);
+        g_free(xmessage);
+    }
+}
+
+typedef struct {
+    GPid pid;
+    int stdin_fd;
+} ProgressWindow;
+
+// Opens a non-blocking pop-up window that stays on screen while winetricks runs.
+// This only works when Zenity is present. TODO: idk find a fix
+static ProgressWindow open_progress_window(const char* title, const char* message) {
+    ProgressWindow win = { .pid = 0, .stdin_fd = -1 };
+    if (g_getenv("DISPLAY") == NULL && g_getenv("WAYLAND_DISPLAY") == NULL) {
+        return win;
+    }
+
+    char* zenity = g_find_program_in_path("zenity");
+    if (zenity == NULL) {
+        return win;
+    }
+
+    char* argv[] = {
+        zenity,
+        "--progress",
+        "--pulsate",
+        "--no-cancel",
+        "--auto-close",
+        "--title", (char*)title,
+        "--text", (char*)message,
+        "--width=380",
+        NULL
+    };
+
+    if (!g_spawn_async_with_pipes(NULL, argv, NULL,
+                                  G_SPAWN_DO_NOT_REAP_CHILD |
+                                  G_SPAWN_STDOUT_TO_DEV_NULL |
+                                  G_SPAWN_STDERR_TO_DEV_NULL,
+                                  NULL, NULL, &win.pid,
+                                  &win.stdin_fd, NULL, NULL, NULL)) {
+        win.pid = 0;
+        win.stdin_fd = -1;
+    }
+
+    g_free(zenity);
+    return win;
+}
+
+// Closes the progress window as soon as the repair step finishes.
+static void close_progress_window(ProgressWindow* win) {
+    if (win->stdin_fd >= 0) {
+        close(win->stdin_fd); // Sends EOF to zenity --auto-close
+        win->stdin_fd = -1;
+    }
+    if (win->pid > 0) {
+        int status = 0;
+        while (waitpid(win->pid, &status, 0) < 0 && errno == EINTR) {
+        }
+        g_spawn_close_pid(win->pid);
+        win->pid = 0;
+    }
+}
+
 int launch_with_repair(const char* canonical_dir, const char* winedebug,
                        char* const wine_argv[], bool verbose) {
     ConfirmedError history[MAX_REPAIR_ATTEMPTS] = {0};
@@ -547,6 +662,11 @@ int launch_with_repair(const char* canonical_dir, const char* winedebug,
 
         reclaim_wineserver(canonical_dir);
 
+        // Clean exit: ignore any non-fatal mid-run or child-process noise
+        if (exit_code == 0) {
+            break;
+        }
+
         const ConfirmedError* err = get_confirmed_error();
         if (err == NULL) {
             break;
@@ -554,8 +674,11 @@ int launch_with_repair(const char* canonical_dir, const char* winedebug,
 
         for (int i = 0; i < attempt; i++) {
             if (is_same_error(&history[i], err)) {
-                fprintf(stderr, "salgam: error persists after fix (%s: %s [%s]), aborting.\n",
-                        err->category, err->target, err->status);
+                char* msg = g_strdup_printf("Error persists after repair attempt:\n%s (%s [%s])",
+                                            err->target, err->category, err->status);
+                fprintf(stderr, "salgam: %s\n", msg);
+                show_popup_dialog("Şalgam — Repair Failed", msg, true);
+                g_free(msg);
                 return exit_code;
             }
         }
@@ -563,19 +686,36 @@ int launch_with_repair(const char* canonical_dir, const char* winedebug,
 
         Solution sol = resolve_solution(err);
         if (!sol.is_automated) {
+            char* msg = g_strdup_printf("Missing or broken dependency: %s (%s)\n\n%s",
+                                        err->target, err->category, sol.payload);
             fprintf(stderr, "salgam: [%s] %s (%s) -> %s\n",
                     err->category, err->target, err->status, sol.payload);
+            show_popup_dialog("Şalgam — Manual Action Required", msg, true);
+            g_free(msg);
             break;
         }
 
-        if (!apply_solution(canonical_dir, &sol, dll_overrides, sizeof(dll_overrides))) {
-            fprintf(stderr, "salgam: failed to apply fix '%s', aborting.\n", sol.payload);
+        char* progress_msg = g_strdup_printf("Missing %s (%s).\nApplying fix: %s...",
+                                             err->target, err->category, sol.payload);
+        ProgressWindow win = open_progress_window("Şalgam — Repairing Prefix", progress_msg);
+        g_free(progress_msg);
+
+        bool applied = apply_solution(canonical_dir, &sol, dll_overrides, sizeof(dll_overrides));
+        close_progress_window(&win);
+
+        if (!applied) {
+            char* msg = g_strdup_printf("Failed to apply automated fix: %s", sol.payload);
+            fprintf(stderr, "salgam: %s\n", msg);
+            show_popup_dialog("Şalgam — Repair Failed", msg, true);
+            g_free(msg);
             break;
         }
     }
 
     if (attempt == MAX_REPAIR_ATTEMPTS && get_confirmed_error() != NULL) {
-        fprintf(stderr, "salgam: reached maximum repair attempts (%d), aborting.\n", MAX_REPAIR_ATTEMPTS);
+        const char* msg = "Reached maximum repair attempts (5). Check terminal output for details.";
+        fprintf(stderr, "salgam: %s\n", msg);
+        show_popup_dialog("Şalgam — Repair Limit Reached", msg, true);
     }
 
     return exit_code;
