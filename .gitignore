@@ -1,6 +1,3 @@
 salgam
-testSoftwares/*.exe
-testSoftwares/LEAF_AND_GATE/*.exe
-testSoftwares/LEAF_BUT_NOT_GATE_WORKING/*.exe
-testSoftwares/WorkingSeamlessly/*.exe
+**/*.exe
 
