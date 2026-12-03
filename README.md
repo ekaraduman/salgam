@@ -1,5 +1,5 @@
 # Şalgam
-## Wine Intermediate Layer for Pardus
+## Wine Wrapper with Automated Dependency Resolution for Pardus
 <img src="/assets/images/logo.png" alt="drawing" width="90" alt="Şalgam Logo"/>
 
 > **Şalgam** offers a refreshing support for *aged wine*.
