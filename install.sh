@@ -1,24 +1,6 @@
 #!/bin/bash
 
-# print "Şalgam'ı kullandığınız için teşekkürler!"
-
-# run `gcc salgam.c evaluator.c $(pkg-config --cflags --libs glib-2.0) -o salgam` and make it accessible in terminal at any place
-# run example: salgam args1 args2 args3 or something
-# stop initialization if compilation fails and give an error message
-# give a success message if successful
-
-# install winetricks and wine if they don't exist (this will be for debian distros, apt install wine & winetricks or something)
-# stop initialization if they fail to install and give an error message.
-# give a success message if successful
-
-# copy 'parsers.conf' and 'solutions.conf' to $XDG_DATA_HOME/salgam/ if $XDG_DATA_HOME exists as a variable, 
-# if not copy them to $HOME/.local/share/salgam/, create the directory salgam if it doesn't exist.
-# stop initialization if they fail to install and give an error message.
-# give a success message if successful
-
-# make it the default application to open .exe and .msi files. 
-# if they fail to install and give an error message.
-# give a success message if successful
+# Şalgam'ı kullandığınız için teşekkürler!
 
 #!/usr/bin/env bash
 set -euo pipefail
