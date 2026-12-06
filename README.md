@@ -11,6 +11,7 @@ System Requirements:
 - Same requirements as Wine, changes depending on the application.
 
 Necessary software and libraries:
+> Using Pardus version 25.2 is recommended.
 - Wine
 - Winetricks
 - glib
